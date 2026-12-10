@@ -1597,6 +1597,10 @@ class HostUploader:
         )
         if status == 507:
             raise RuntimeError(self._FD_FULL_MSG)
+        if status == 403:
+            # e.g. "Uploads closed until further notice" or a blocked file type;
+            # upload.php would only refuse it again.
+            raise RuntimeError(f"FileDitch refused the upload [403]: {init.get('error')}")
         if status != 200 or not init.get("success"):
             raise _FdFallback(f"chunked init HTTP {status}: {init.get('error')}")
         up_id = init.get("id")
@@ -1759,7 +1763,7 @@ class HostUploader:
                         LOGGER.info(f"FileDitch account listing: {payload['account']}")
                     return link
                 if status == 403:
-                    raise RuntimeError(f"FileDitch blocked this file type: {error}")
+                    raise RuntimeError(f"FileDitch refused the upload [403]: {error}")
                 if status == 413:
                     raise RuntimeError(f"FileDitch file too large: {error}")
                 if status == 401:
