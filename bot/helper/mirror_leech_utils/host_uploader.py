@@ -1837,44 +1837,67 @@ class HostUploader:
         if api_key:
             upload_headers["X-AUTH-TOKEN"] = api_key
 
-        server_response = await client.get(
-            "https://krakenfiles.com/api/server/available",
-            headers={
-                "Accept": "application/json",
-                "User-Agent": upload_headers["User-Agent"],
-            },
-        )
-        if server_response.status_code >= 400:
-            raise RuntimeError(
-                f"KrakenFiles server lookup failed [{server_response.status_code}]: "
-                f"{server_response.text[:500]}"
-            )
-        try:
-            server_payload = server_response.json()
-        except ValueError as exc:
-            raise RuntimeError(
-                "KrakenFiles returned non-JSON server response "
-                f"[{server_response.status_code}]: {server_response.text[:500]}"
-            ) from exc
+        errors = []
+        payload = None
+        for attempt in range(1, 4):
+            if self._listener.is_cancelled:
+                raise CancelledError()
+            step = "krakenfiles.com (server lookup)"
+            try:
+                server_response = await client.get(
+                    "https://krakenfiles.com/api/server/available",
+                    headers={
+                        "Accept": "application/json",
+                        "User-Agent": upload_headers["User-Agent"],
+                    },
+                )
+                if server_response.status_code >= 400:
+                    raise RuntimeError(
+                        f"KrakenFiles server lookup failed [{server_response.status_code}]: "
+                        f"{server_response.text[:500]}"
+                    )
+                try:
+                    server_payload = server_response.json()
+                except ValueError as exc:
+                    raise RuntimeError(
+                        "KrakenFiles returned non-JSON server response "
+                        f"[{server_response.status_code}]: {server_response.text[:500]}"
+                    ) from exc
 
-        data = server_payload.get("data") or {}
-        upload_url = data.get("url")
-        server_access_token = data.get("serverAccessToken")
-        if not upload_url or not server_access_token:
-            raise RuntimeError(
-                f"KrakenFiles server response missing url/token: {server_payload}"
-            )
+                data = server_payload.get("data") or {}
+                upload_url = data.get("url")
+                server_access_token = data.get("serverAccessToken")
+                if not upload_url or not server_access_token:
+                    raise RuntimeError(
+                        f"KrakenFiles server response missing url/token: {server_payload}"
+                    )
 
-        payload = await self._post_multipart(
-            client,
-            upload_url,
-            file_path,
-            {"serverAccessToken": server_access_token},
-            "file",
-            headers=upload_headers,
-            json_response=True,
-            content_type="text/plain",
-        )
+                # Each lookup may hand out a different storage node, so a
+                # retry after a connection error usually goes elsewhere.
+                step = urlparse(upload_url).netloc or upload_url
+                self._processed_bytes = 0
+                payload = await self._post_multipart(
+                    client,
+                    upload_url,
+                    file_path,
+                    {"serverAccessToken": server_access_token},
+                    "file",
+                    headers=upload_headers,
+                    json_response=True,
+                    content_type="text/plain",
+                )
+                break
+            except HTTPError as exc:
+                errors.append(
+                    f"try{attempt} {step}: {type(exc).__name__}: "
+                    f"{str(exc).strip() or 'no response'}"
+                )
+                LOGGER.warning(f"KrakenFiles upload attempt {attempt} failed: {errors[-1]}")
+                if attempt < 3:
+                    await asyncio_sleep(5 * attempt)
+        if payload is None:
+            raise RuntimeError(" | ".join(errors))
+
         data = payload.get("data") or {}
         link = data.get("url") or payload.get("url")
         if not link:
