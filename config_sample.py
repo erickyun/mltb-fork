@@ -86,6 +86,7 @@ USENET_SERVERS = [
 # Nzb search
 HYDRA_IP = ""
 HYDRA_API_KEY = ""
+FFMPEG_CORES = 0
 # Update
 UPSTREAM_REPO = ""
 UPSTREAM_BRANCH = "master"
